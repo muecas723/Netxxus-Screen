@@ -3,6 +3,7 @@ import { BrandConfig, ScrcpyConfig } from '../types';
 
 export const SCRCPY_REPO_URL = 'https://github.com/Genymobile/scrcpy';
 export const SCRCPY_RELEASES_URL = 'https://github.com/Genymobile/scrcpy/releases/latest';
+export const DEFAULT_USER_REPO_URL = 'https://github.com/muecas723/Netxxus-Screen';
 
 export function slugifyAppName(name: string): string {
   const clean = name
@@ -14,20 +15,41 @@ export function slugifyAppName(name: string): string {
   return clean || 'netxxus-screen';
 }
 
+export function toPascalIdentifier(name: string): string {
+  const clean = name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9]+/g, '');
+  return clean || 'NetxxusScreen';
+}
+
 export function escapeShellArg(value: string): string {
   return value.replace(/"/g, '\\"');
 }
 
-export function buildScrcpyArgs(config: ScrcpyConfig, brand: BrandConfig): string[] {
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function escapeCSharp(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+export function buildScrcpyArgsList(config: ScrcpyConfig, brand: BrandConfig): string[] {
   const args: string[] = [];
 
   if (config.serialOrIp.trim()) {
-    args.push(`--serial="${escapeShellArg(config.serialOrIp.trim())}"`);
+    args.push(`--serial=${config.serialOrIp.trim()}`);
   }
 
   const title = (brand.windowTitle || brand.appName || 'Netxxus Screen').trim();
   if (title) {
-    args.push(`--window-title="${escapeShellArg(title)}"`);
+    args.push(`--window-title=${title}`);
   }
 
   if (brand.borderlessWindow && !config.fullscreen) {
@@ -91,10 +113,23 @@ export function buildScrcpyArgs(config: ScrcpyConfig, brand: BrandConfig): strin
 
   if (config.recordEnabled) {
     const base = (config.recordFilename.trim() || 'netxxus-screen').replace(/\.(mp4|mkv)$/i, '');
-    args.push(`--record="${escapeShellArg(base)}.${config.recordFormat}"`);
+    args.push(`--record=${base}.${config.recordFormat}`);
   }
 
   return args;
+}
+
+export function buildScrcpyArgs(config: ScrcpyConfig, brand: BrandConfig): string[] {
+  return buildScrcpyArgsList(config, brand).map((arg) => {
+    const eqIdx = arg.indexOf('=');
+    if (eqIdx === -1) return arg;
+    const key = arg.slice(0, eqIdx);
+    const val = arg.slice(eqIdx + 1);
+    if (/\s/.test(val)) {
+      return `${key}="${escapeShellArg(val)}"`;
+    }
+    return arg;
+  });
 }
 
 export function buildScrcpyCommand(config: ScrcpyConfig, brand: BrandConfig): string {
@@ -129,7 +164,6 @@ chcp 65001 >nul
 title ${appName}
 setlocal
 
-rem Prioridad 1: motor portable en .\engine\ (desde ${SCRCPY_REPO_URL})
 set "SCRCPY_BIN=scrcpy"
 set "ADB_BIN=adb"
 if exist "%~dp0engine\\scrcpy.exe" (
@@ -142,88 +176,13 @@ if %errorlevel% neq 0 (
   if not exist "%SCRCPY_BIN%" (
     echo.
     echo   [${appName}] No se encontro el motor scrcpy (${SCRCPY_REPO_URL}).
-    echo   Instalando automaticamente con winget...
-    winget install --id Genymobile.scrcpy -e --accept-source-agreements --accept-package-agreements
-    if %errorlevel% neq 0 (
-      echo.
-      echo   Descarga la version oficial en: ${SCRCPY_RELEASES_URL}
-      pause
-      exit /b 1
-    )
+    echo   Usa el archivo ${toPascalIdentifier(appName)}.exe portable que ya trae todo adentro.
+    pause
+    exit /b 1
   )
 )
 ${waitLoop}
-echo.
-echo   Abriendo ${appName}...
 "%SCRCPY_BIN%" ${args}
-`;
-}
-
-export function buildPowerShellScript(config: ScrcpyConfig, brand: BrandConfig): string {
-  const args = buildScrcpyArgs(config, brand).join(' ');
-  const appName = brand.appName || 'Netxxus Screen';
-  return `# ${appName} — Lanzador Automático (Motor: ${SCRCPY_REPO_URL})
-$Host.UI.RawUI.WindowTitle = "${appName}"
-
-$localScrcpy = Join-Path $PSScriptRoot "engine\\scrcpy.exe"
-$localAdb = Join-Path $PSScriptRoot "engine\\adb.exe"
-$scrcpyBin = if (Test-Path $localScrcpy) { $localScrcpy } else { "scrcpy" }
-$adbBin = if (Test-Path $localAdb) { $localAdb } else { "adb" }
-
-if ($scrcpyBin -eq "scrcpy" -and -not (Get-Command scrcpy -ErrorAction SilentlyContinue)) {
-  Write-Host "Instalando motor oficial Genymobile/scrcpy..." -ForegroundColor Yellow
-  winget install --id Genymobile.scrcpy -e --accept-source-agreements --accept-package-agreements
-}
-
-${
-  config.autoConnect
-    ? `Write-Host "${appName}" -ForegroundColor Cyan
-Write-Host "Esperando tu celular... se abrira automaticamente al conectarlo." -ForegroundColor Gray
-& $adbBin start-server | Out-Null
-while (-not ((& $adbBin devices) -match "\\tdevice$")) {
-  Start-Sleep -Seconds 2
-}`
-    : ''
-}
-
-& $scrcpyBin ${args}
-`;
-}
-
-export function buildSetupEngineWindowsPs1(brand: BrandConfig): string {
-  const appName = brand.appName || 'Netxxus Screen';
-  return `# Descarga automatica del motor oficial Genymobile/scrcpy en ./engine/
-# Para empaquetar ${appName} sin que el usuario tenga que instalar nada aparte.
-
-$ErrorActionPreference = "Stop"
-$engineDir = Join-Path $PSScriptRoot "engine"
-$apiUrl = "https://api.github.com/repos/Genymobile/scrcpy/releases/latest"
-
-Write-Host "Consultando ultima version oficial en GitHub (Genymobile/scrcpy)..." -ForegroundColor Cyan
-$release = Invoke-RestMethod -Uri $apiUrl -Headers @{ "User-Agent" = "NetxxusScreen" }
-$asset = $release.assets | Where-Object { $_.name -match "win64.*\\.zip$" } | Select-Object -First 1
-
-if (-not $asset) {
-  throw "No se encontro el archivo win64.zip en la ultima release de Genymobile/scrcpy."
-}
-
-$zipPath = Join-Path $env:TEMP $asset.name
-Write-Host "Descargando $($asset.name)..." -ForegroundColor Gray
-Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath
-
-if (Test-Path $engineDir) { Remove-Item $engineDir -Recurse -Force }
-$tempExtract = Join-Path $env:TEMP "scrcpy_extract_netxxus"
-if (Test-Path $tempExtract) { Remove-Item $tempExtract -Recurse -Force }
-
-Expand-Archive -Path $zipPath -DestinationPath $tempExtract -Force
-$innerFolder = Get-ChildItem -Path $tempExtract -Directory | Select-Object -First 1
-Move-Item -Path $innerFolder.FullName -Destination $engineDir
-
-Remove-Item $zipPath -Force
-Remove-Item $tempExtract -Recurse -Force
-
-Write-Host "Motor scrcpy $($release.tag_name) listo en ./engine/" -ForegroundColor Green
-Write-Host "Ya puedes ejecutar: npm run build:win" -ForegroundColor Gray
 `;
 }
 
@@ -246,10 +205,9 @@ if [[ -x "$SCRIPT_DIR/engine/scrcpy" ]]; then
 fi
 
 if [[ "$SCRCPY_BIN" == "scrcpy" ]] && ! command -v scrcpy >/dev/null 2>&1; then
-  echo "Necesitas el motor oficial Genymobile/scrcpy:"
+  echo "Instala el motor oficial Genymobile/scrcpy:"
   echo "  macOS:  brew install scrcpy android-platform-tools"
   echo "  Linux:  sudo apt install scrcpy adb"
-  echo "  GitHub: ${SCRCPY_RELEASES_URL}"
   exit 1
 fi
 
@@ -258,7 +216,6 @@ fi
 ${
   config.autoConnect
     ? `echo "${appName} — Esperando tu celular..."
-echo "Se abrirá en pantalla grande automáticamente al conectarlo."
 until "$ADB_BIN" devices | awk 'NR>1 && $2=="device" {found=1} END {exit !found}'; do
   sleep 2
 done`
@@ -275,368 +232,689 @@ export interface ProjectFile {
   content: string;
 }
 
-export function generateElectronProjectFiles(
+export function generateNativeProjectFiles(
   config: ScrcpyConfig,
   brand: BrandConfig
 ): ProjectFile[] {
-  const slug = slugifyAppName(brand.appName);
+  const assemblyName = toPascalIdentifier(brand.appName || 'NetxxusScreen');
   const safeName = brand.appName || 'Netxxus Screen';
-  const safeTitle = brand.windowTitle || safeName;
   const safeTagline = brand.tagline || 'Tu pantalla grande en un clic';
   const safeAuthor = brand.author || 'Netxxus';
-  const argsArray = buildScrcpyArgs(config, brand).map((a) => a.replace(/"/g, ''));
+  const repoUrl = (brand.website || DEFAULT_USER_REPO_URL).trim();
+  const initial = (safeName.trim().charAt(0) || 'N').toUpperCase();
+  const accentHex = /^#[0-9a-fA-F]{6}$/.test(brand.accentColor)
+    ? brand.accentColor.toUpperCase()
+    : '#0071E3';
 
-  const packageJson = JSON.stringify(
+  const argsListCSharp = buildScrcpyArgsList(config, brand)
+    .map((a) => `            "${escapeCSharp(a)}"`)
+    .join(',\n');
+
+  const csproj = `<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>${assemblyName}</AssemblyName>
+    <RootNamespace>NetxxusScreen</RootNamespace>
+    <Product>${escapeXml(safeName)}</Product>
+    <Company>${escapeXml(safeAuthor)}</Company>
+    <Description>${escapeXml(safeTagline)}</Description>
+    <Version>1.0.0</Version>
+
+    <!-- Un solo .exe portable con TODO incluido (sin instalar nada) -->
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+
+  <!-- Motor oficial Genymobile/scrcpy incrustado dentro del .exe -->
+  <ItemGroup Condition="Exists('engine.zip')">
+    <EmbeddedResource Include="engine.zip" LogicalName="NetxxusScreen.engine.zip" />
+  </ItemGroup>
+</Project>
+`;
+
+  const appXaml = `<Application x:Class="NetxxusScreen.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             StartupUri="MainWindow.xaml">
+  <Application.Resources>
+    <SolidColorBrush x:Key="BrandAccent" Color="${accentHex}" />
+  </Application.Resources>
+</Application>
+`;
+
+  const appXamlCs = `using System.Windows;
+
+namespace NetxxusScreen;
+
+public partial class App : Application
+{
+}
+`;
+
+  const engineManagerCs = `using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Reflection;
+
+namespace NetxxusScreen;
+
+public sealed class EngineManager
+{
+    private const string EmbeddedResourceName = "NetxxusScreen.engine.zip";
+    private readonly string _engineRoot;
+    private Process? _scrcpyProcess;
+
+    public string ScrcpyExePath { get; private set; } = string.Empty;
+    public string AdbExePath { get; private set; } = string.Empty;
+    public bool IsEmbeddedEngine { get; private set; }
+
+    public bool IsRunning => _scrcpyProcess is { HasExited: false };
+
+    public event Action<bool>? MirrorStateChanged;
+
+    public EngineManager()
     {
-      name: slug,
-      version: '1.0.0',
-      description: safeTagline,
-      author: safeAuthor,
-      main: 'main.js',
-      scripts: {
-        start: 'electron .',
-        'setup:engine:win': 'powershell -ExecutionPolicy Bypass -File setup-engine.ps1',
-        'build:win': 'electron-builder --win',
-        'build:mac': 'electron-builder --mac',
-        'build:linux': 'electron-builder --linux',
-      },
-      devDependencies: {
-        electron: '^33.0.0',
-        'electron-builder': '^25.0.0',
-      },
-      build: {
-        appId: `com.${slug.replace(/-/g, '')}.app`,
-        productName: safeName,
-        files: ['main.js', 'preload.js', 'index.html', 'assets/**/*'],
-        extraResources: [
-          {
-            from: 'engine',
-            to: 'engine',
-            filter: ['**/*'],
-          },
-        ],
-        win: { target: 'nsis' },
-        mac: { target: 'dmg', category: 'public.app-category.entertainment' },
-      },
-    },
-    null,
-    2
-  );
-
-  const mainJs = `const { app, BrowserWindow, ipcMain, shell } = require('electron');
-const { spawn, execFile } = require('child_process');
-const fs = require('fs');
-const path = require('path');
-
-let mainWindow;
-let scrcpyProcess = null;
-let autoLaunchEnabled = ${config.autoConnect ? 'true' : 'false'};
-let lastLaunchedSerial = null;
-let pollTimer = null;
-
-// Resuelve el motor oficial Genymobile/scrcpy:
-// 1) Empaquetado junto a la app (resources/engine/)
-// 2) Carpeta local de desarrollo (./engine/)
-// 3) Instalado en el sistema (PATH)
-function resolveBinary(name) {
-  const ext = process.platform === 'win32' ? '.exe' : '';
-  const candidates = [
-    path.join(process.resourcesPath || '', 'engine', name + ext),
-    path.join(__dirname, 'engine', name + ext),
-  ];
-  for (const candidate of candidates) {
-    if (candidate && fs.existsSync(candidate)) {
-      return { bin: candidate, source: 'portable' };
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        _engineRoot = Path.Combine(localAppData, "${assemblyName}", "engine");
     }
-  }
-  return { bin: name, source: 'system' };
-}
 
-function getEngineInfo() {
-  const scrcpy = resolveBinary('scrcpy');
-  return new Promise((resolve) => {
-    execFile(scrcpy.bin, ['--version'], (err, stdout) => {
-      if (err) {
-        resolve({ installed: false, source: 'missing', version: '' });
-        return;
-      }
-      const firstLine = (stdout || '').split(/\\r?\\n/)[0] || 'scrcpy';
-      resolve({ installed: true, source: scrcpy.source, version: firstLine.trim() });
-    });
-  });
-}
+    public async Task<(bool Ok, string Message)> EnsureEngineReadyAsync()
+    {
+        return await Task.Run(() =>
+        {
+            var assembly = Assembly.GetExecutingAssembly();
+            using var resourceStream = assembly.GetManifestResourceStream(EmbeddedResourceName);
 
-function createWindow() {
-  mainWindow = new BrowserWindow({
-    width: 680,
-    height: 490,
-    resizable: false,
-    title: ${JSON.stringify(safeTitle)},
-    titleBarStyle: 'hiddenInset',
-    backgroundColor: '#F5F5F7',
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
-  });
+            if (resourceStream != null)
+            {
+                var stampFile = Path.Combine(_engineRoot, ".engine_version");
+                var currentLength = resourceStream.Length.ToString();
 
-  mainWindow.loadFile('index.html');
-  startDeviceWatch();
-}
+                var existingScrcpy = FindBinary(_engineRoot, "scrcpy.exe");
+                var existingStamp = File.Exists(stampFile) ? File.ReadAllText(stampFile).Trim() : string.Empty;
 
-function listDevices() {
-  const adb = resolveBinary('adb');
-  return new Promise((resolve) => {
-    execFile(adb.bin, ['devices'], (err, stdout) => {
-      if (err) {
-        resolve({ ok: false, error: 'Motor scrcpy/adb no detectado.', devices: [] });
-        return;
-      }
-      const lines = stdout.split(/\\r?\\n/).slice(1).filter(Boolean);
-      const devices = lines
-        .map((line) => line.trim().split(/\\s+/))
-        .filter((parts) => parts[0] && parts[1] === 'device')
-        .map(([serial]) => ({ serial }));
-      resolve({ ok: true, devices });
-    });
-  });
-}
+                if (existingScrcpy == null || existingStamp != currentLength)
+                {
+                    if (Directory.Exists(_engineRoot))
+                    {
+                        try { Directory.Delete(_engineRoot, true); } catch { }
+                    }
+                    Directory.CreateDirectory(_engineRoot);
 
-function launchMirror(serial) {
-  if (scrcpyProcess) return { ok: true, running: true };
-  const scrcpy = resolveBinary('scrcpy');
-  const baseArgs = ${JSON.stringify(argsArray, null, 4)};
-  const finalArgs = serial
-    ? ['--serial=' + serial, ...baseArgs.filter((a) => !a.startsWith('--serial='))]
-    : baseArgs;
+                    using var archive = new ZipArchive(resourceStream, ZipArchiveMode.Read);
+                    archive.ExtractToDirectory(_engineRoot, overwriteFiles: true);
+                    File.WriteAllText(stampFile, currentLength);
+                }
 
-  lastLaunchedSerial = serial || 'auto';
-  scrcpyProcess = spawn(scrcpy.bin, finalArgs, { stdio: 'ignore' });
-  notifyState();
+                ScrcpyExePath = FindBinary(_engineRoot, "scrcpy.exe") ?? "scrcpy.exe";
+                AdbExePath = FindBinary(_engineRoot, "adb.exe") ?? "adb.exe";
+                IsEmbeddedEngine = true;
+                return (true, "Motor scrcpy integrado listo.");
+            }
 
-  scrcpyProcess.on('error', () => {
-    scrcpyProcess = null;
-    notifyState([], 'No se encontró el motor scrcpy.');
-  });
+            // Respaldo: carpeta engine/ junto al ejecutable o PATH del sistema
+            var appDir = AppContext.BaseDirectory;
+            var localScrcpy = FindBinary(Path.Combine(appDir, "engine"), "scrcpy.exe");
+            if (localScrcpy != null)
+            {
+                ScrcpyExePath = localScrcpy;
+                AdbExePath = FindBinary(Path.Combine(appDir, "engine"), "adb.exe") ?? "adb.exe";
+                IsEmbeddedEngine = true;
+                return (true, "Motor scrcpy portable listo.");
+            }
 
-  scrcpyProcess.on('close', () => {
-    scrcpyProcess = null;
-    notifyState();
-  });
-  return { ok: true, running: true };
-}
-
-function notifyState(devices = [], error = '') {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('netxxus:state', {
-      running: Boolean(scrcpyProcess),
-      autoLaunch: autoLaunchEnabled,
-      devices,
-      error,
-    });
-  }
-}
-
-function startDeviceWatch() {
-  if (pollTimer) clearInterval(pollTimer);
-  pollTimer = setInterval(async () => {
-    const res = await listDevices();
-    if (!res.ok) {
-      notifyState([], res.error);
-      return;
+            ScrcpyExePath = "scrcpy.exe";
+            AdbExePath = "adb.exe";
+            IsEmbeddedEngine = false;
+            return (true, "Usando motor scrcpy del sistema.");
+        });
     }
-    if (res.devices.length === 0) {
-      lastLaunchedSerial = null;
-    } else if (
-      autoLaunchEnabled &&
-      !scrcpyProcess &&
-      res.devices[0].serial !== lastLaunchedSerial
-    ) {
-      launchMirror(res.devices[0].serial);
+
+    private static string? FindBinary(string rootDir, string fileName)
+    {
+        if (!Directory.Exists(rootDir)) return null;
+        return Directory.EnumerateFiles(rootDir, fileName, SearchOption.AllDirectories).FirstOrDefault();
     }
-    notifyState(res.devices);
-  }, 2000);
+
+    public async Task<List<string>> ListConnectedDevicesAsync()
+    {
+        var devices = new List<string>();
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = AdbExePath,
+                Arguments = "devices",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                CreateNoWindow = true,
+                WorkingDirectory = Path.GetDirectoryName(AdbExePath) ?? AppContext.BaseDirectory
+            };
+
+            using var proc = Process.Start(psi);
+            if (proc == null) return devices;
+
+            var output = await proc.StandardOutput.ReadToEndAsync();
+            await proc.WaitForExitAsync();
+
+            foreach (var rawLine in output.Split(new[] { '\\r', '\\n' }, StringSplitOptions.RemoveEmptyEntries).Skip(1))
+            {
+                var parts = rawLine.Trim().Split(new[] { ' ', '\\t' }, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length >= 2 && parts[1].Equals("device", StringComparison.OrdinalIgnoreCase))
+                {
+                    devices.Add(parts[0]);
+                }
+            }
+        }
+        catch
+        {
+            // Ignora errores temporales si adb aun se esta iniciando
+        }
+        return devices;
+    }
+
+    public async Task<string> ConnectWifiAsync(string endpoint)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = AdbExePath,
+                Arguments = $"connect {endpoint.Trim()}",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+                WorkingDirectory = Path.GetDirectoryName(AdbExePath) ?? AppContext.BaseDirectory
+            };
+
+            using var proc = Process.Start(psi);
+            if (proc == null) return "No se pudo iniciar ADB.";
+            var stdout = await proc.StandardOutput.ReadToEndAsync();
+            var stderr = await proc.StandardError.ReadToEndAsync();
+            await proc.WaitForExitAsync();
+            return string.IsNullOrWhiteSpace(stdout) ? stderr.Trim() : stdout.Trim();
+        }
+        catch (Exception ex)
+        {
+            return ex.Message;
+        }
+    }
+
+    public bool StartMirror(string? serial, bool fullscreen, bool noControl)
+    {
+        if (IsRunning) return true;
+
+        var args = new List<string>
+        {
+${argsListCSharp}
+        };
+
+        // Aplicar preferencias vivas de la interfaz nativa
+        args.RemoveAll(a => a == "--fullscreen" || a == "--no-control" || a.StartsWith("--serial="));
+        if (!string.IsNullOrWhiteSpace(serial)) args.Insert(0, $"--serial={serial}");
+        if (fullscreen) args.Add("--fullscreen");
+        if (noControl) args.Add("--no-control");
+
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = ScrcpyExePath,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = Path.GetDirectoryName(ScrcpyExePath) ?? AppContext.BaseDirectory
+            };
+
+            foreach (var arg in args)
+            {
+                psi.ArgumentList.Add(arg);
+            }
+
+            _scrcpyProcess = Process.Start(psi);
+            if (_scrcpyProcess == null) return false;
+
+            _scrcpyProcess.EnableRaisingEvents = true;
+            _scrcpyProcess.Exited += (_, _) =>
+            {
+                _scrcpyProcess = null;
+                MirrorStateChanged?.Invoke(false);
+            };
+
+            MirrorStateChanged?.Invoke(true);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public void StopMirror()
+    {
+        try
+        {
+            if (_scrcpyProcess is { HasExited: false })
+            {
+                _scrcpyProcess.Kill(entireProcessTree: true);
+            }
+        }
+        catch { }
+        finally
+        {
+            _scrcpyProcess = null;
+            MirrorStateChanged?.Invoke(false);
+        }
+    }
 }
-
-ipcMain.handle('netxxus:engine', () => getEngineInfo());
-ipcMain.handle('netxxus:openReleases', () => shell.openExternal(${JSON.stringify(SCRCPY_RELEASES_URL)}));
-ipcMain.handle('netxxus:start', async (_event, serial) => launchMirror(serial));
-ipcMain.handle('netxxus:stop', () => {
-  if (scrcpyProcess) {
-    scrcpyProcess.kill();
-    scrcpyProcess = null;
-  }
-  notifyState();
-  return { ok: true };
-});
-ipcMain.handle('netxxus:toggleAuto', (_event, enabled) => {
-  autoLaunchEnabled = Boolean(enabled);
-  notifyState();
-  return autoLaunchEnabled;
-});
-ipcMain.handle('netxxus:connectWifi', (_event, endpoint) => {
-  const adb = resolveBinary('adb');
-  return new Promise((resolve) => {
-    execFile(adb.bin, ['connect', endpoint], (err, stdout) => {
-      resolve({ ok: !err, message: err ? err.message : stdout.trim() });
-    });
-  });
-});
-
-app.whenReady().then(createWindow);
-app.on('window-all-closed', () => {
-  if (pollTimer) clearInterval(pollTimer);
-  if (scrcpyProcess) scrcpyProcess.kill();
-  if (process.platform !== 'darwin') app.quit();
-});
 `;
 
-  const preloadJs = `const { contextBridge, ipcRenderer } = require('electron');
+  const mainWindowXaml = `<Window x:Class="NetxxusScreen.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="${escapeXml(safeName)}"
+        Width="600" Height="460"
+        WindowStartupLocation="CenterScreen"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ResizeMode="NoResize"
+        Loaded="Window_Loaded"
+        Closing="Window_Closing">
+  <Border CornerRadius="22" Background="#F5F5F7" BorderBrush="#1A000000" BorderThickness="1" Margin="14">
+    <Border.Effect>
+      <DropShadowEffect BlurRadius="28" ShadowDepth="6" Opacity="0.18" Color="#000000" />
+    </Border.Effect>
 
-contextBridge.exposeInMainWorld('netxxus', {
-  engineInfo: () => ipcRenderer.invoke('netxxus:engine'),
-  openReleases: () => ipcRenderer.invoke('netxxus:openReleases'),
-  start: (serial) => ipcRenderer.invoke('netxxus:start', serial),
-  stop: () => ipcRenderer.invoke('netxxus:stop'),
-  setAuto: (enabled) => ipcRenderer.invoke('netxxus:toggleAuto', enabled),
-  connectWifi: (endpoint) => ipcRenderer.invoke('netxxus:connectWifi', endpoint),
-  onState: (cb) => ipcRenderer.on('netxxus:state', (_e, data) => cb(data)),
-});
+    <Grid>
+      <Grid.RowDefinitions>
+        <RowDefinition Height="44" />
+        <RowDefinition Height="*" />
+      </Grid.RowDefinitions>
+
+      <!-- Barra superior limpia tipo macOS -->
+      <Border Grid.Row="0" Background="Transparent" MouseLeftButtonDown="Header_MouseLeftButtonDown">
+        <Grid Margin="18,0,14,0">
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <Ellipse Width="11" Height="11" Fill="#FF5F57" Margin="0,0,7,0" Cursor="Hand" MouseLeftButtonUp="Close_Click" />
+            <Ellipse Width="11" Height="11" Fill="#FEBC2E" Margin="0,0,7,0" Cursor="Hand" MouseLeftButtonUp="Minimize_Click" />
+            <Ellipse Width="11" Height="11" Fill="#28C840" Opacity="0.45" />
+          </StackPanel>
+          <TextBlock x:Name="EngineLabel"
+                     Text="Iniciando motor..."
+                     HorizontalAlignment="Right"
+                     VerticalAlignment="Center"
+                     FontFamily="Segoe UI Variable Text, Segoe UI"
+                     FontSize="11.5"
+                     Foreground="#6E6E73" />
+        </Grid>
+      </Border>
+
+      <!-- Contenido principal -->
+      <Border Grid.Row="1" Margin="22,4,22,22" CornerRadius="18" Background="#FFFFFF" BorderBrush="#14000000" BorderThickness="1" Padding="28,26">
+        <StackPanel VerticalAlignment="Center">
+          <Border Width="54" Height="54" CornerRadius="15" Background="{StaticResource BrandAccent}" HorizontalAlignment="Center" Margin="0,0,0,12">
+            <TextBlock Text="${escapeXml(initial)}"
+                       Foreground="White"
+                       FontFamily="Segoe UI Variable Display, Segoe UI"
+                       FontSize="24"
+                       FontWeight="SemiBold"
+                       HorizontalAlignment="Center"
+                       VerticalAlignment="Center" />
+          </Border>
+
+          <TextBlock Text="${escapeXml(safeName)}"
+                     FontFamily="Segoe UI Variable Display, Segoe UI"
+                     FontSize="24"
+                     FontWeight="SemiBold"
+                     Foreground="#1D1D1F"
+                     HorizontalAlignment="Center" />
+
+          <TextBlock Text="${escapeXml(safeTagline)}"
+                     FontFamily="Segoe UI Variable Text, Segoe UI"
+                     FontSize="13"
+                     Foreground="#6E6E73"
+                     HorizontalAlignment="Center"
+                     Margin="0,4,0,18" />
+
+          <TextBlock x:Name="StatusText"
+                     Text="Conecta tu celular por USB y se abrirá automáticamente."
+                     FontFamily="Segoe UI Variable Text, Segoe UI"
+                     FontSize="13"
+                     Foreground="#1D1D1F"
+                     TextAlignment="Center"
+                     TextWrapping="Wrap"
+                     Margin="0,0,0,18" />
+
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,18">
+            <Button x:Name="ActionButton"
+                    Content="Abrir pantalla grande"
+                    Click="ActionButton_Click"
+                    Padding="22,10"
+                    FontFamily="Segoe UI Variable Text, Segoe UI"
+                    FontSize="13.5"
+                    FontWeight="SemiBold"
+                    Foreground="White"
+                    Background="{StaticResource BrandAccent}"
+                    BorderThickness="0"
+                    Cursor="Hand">
+              <Button.Resources>
+                <Style TargetType="Border">
+                  <Setter Property="CornerRadius" Value="11" />
+                </Style>
+              </Button.Resources>
+            </Button>
+          </StackPanel>
+
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,16">
+            <CheckBox x:Name="AutoCheck"
+                      Content="Auto-abrir al conectar"
+                      IsChecked="${config.autoConnect ? 'True' : 'False'}"
+                      FontSize="12"
+                      Foreground="#6E6E73"
+                      Margin="0,0,14,0" />
+            <CheckBox x:Name="FullscreenCheck"
+                      Content="Pantalla completa"
+                      IsChecked="${config.fullscreen ? 'True' : 'False'}"
+                      FontSize="12"
+                      Foreground="#6E6E73"
+                      Margin="0,0,14,0" />
+            <CheckBox x:Name="NoControlCheck"
+                      Content="Solo pantalla"
+                      IsChecked="${config.noControl ? 'True' : 'False'}"
+                      FontSize="12"
+                      Foreground="#6E6E73" />
+          </StackPanel>
+
+          <Border BorderBrush="#12000000" BorderThickness="0,1,0,0" Padding="0,14,0,0">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+              <TextBox x:Name="WifiInput"
+                       Grid.Column="0"
+                       Height="34"
+                       VerticalContentAlignment="Center"
+                       Padding="10,0"
+                       FontSize="12.5"
+                       Background="#F5F5F7"
+                       BorderBrush="#1A000000"
+                       BorderThickness="1"
+                       Text="192.168.1.45:5555" />
+              <Button Grid.Column="1"
+                      Content="Conectar Wi-Fi"
+                      Click="WifiButton_Click"
+                      Margin="8,0,0,0"
+                      Padding="14,0"
+                      Height="34"
+                      FontSize="12.5"
+                      FontWeight="Medium"
+                      Background="#ECECF0"
+                      Foreground="#1D1D1F"
+                      BorderThickness="0"
+                      Cursor="Hand" />
+            </Grid>
+          </Border>
+        </StackPanel>
+      </Border>
+    </Grid>
+  </Border>
+</Window>
 `;
 
-  const indexHtml = `<!doctype html>
-<html lang="es">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>${safeTitle}</title>
-    <style>
-      :root { --accent: ${brand.accentColor}; --bg: #F5F5F7; --card: #FFFFFF; --ink: #1D1D1F; --muted: #6E6E73; }
-      * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif; }
-      body { margin: 0; background: var(--bg); color: var(--ink); display: flex; align-items: center; justify-content: center; height: 100vh; padding: 28px; -webkit-app-region: drag; }
-      .card { width: 100%; max-width: 560px; background: var(--card); border-radius: 24px; padding: 34px 32px; border: 1px solid rgba(0,0,0,0.07); text-align: center; -webkit-app-region: no-drag; }
-      .logo { width: 56px; height: 56px; border-radius: 16px; background: var(--accent); color: #fff; font-size: 24px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; margin-bottom: 12px; }
-      h1 { margin: 0; font-size: 26px; letter-spacing: -0.02em; }
-      p.sub { margin: 6px 0 18px; color: var(--muted); font-size: 14px; }
-      .engine { font-size: 12px; color: var(--muted); margin-bottom: 14px; }
-      .status { font-size: 13px; color: var(--ink); margin-bottom: 20px; min-height: 20px; }
-      .actions { display: flex; gap: 10px; justify-content: center; margin-bottom: 18px; flex-wrap: wrap; }
-      button { border: none; border-radius: 12px; padding: 11px 20px; font-size: 14px; font-weight: 600; cursor: pointer; }
-      .primary { background: var(--accent); color: #fff; }
-      .secondary { background: #ECECF0; color: var(--ink); }
-      .toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); cursor: pointer; }
-      .wifi { margin-top: 20px; padding-top: 16px; border-top: 1px solid rgba(0,0,0,0.07); display: flex; gap: 8px; }
-      input { flex: 1; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(0,0,0,0.12); font-size: 13px; }
-    </style>
-  </head>
-  <body>
-    <div class="card">
-      <div class="logo">${(safeName || 'N').charAt(0).toUpperCase()}</div>
-      <h1>${safeName}</h1>
-      <p class="sub">${safeTagline}</p>
-      <div class="engine" id="engineLine">Verificando motor scrcpy...</div>
-      <div class="status" id="status">Conecta tu celular por USB y se abrirá automáticamente.</div>
-      <div class="actions">
-        <button class="primary" id="startBtn">Abrir pantalla grande</button>
-        <button class="secondary" id="stopBtn" style="display:none">Cerrar pantalla</button>
-        <button class="secondary" id="dlEngineBtn" style="display:none">Descargar scrcpy</button>
-      </div>
-      <label class="toggle">
-        <input type="checkbox" id="autoCheck" ${config.autoConnect ? 'checked' : ''} />
-        Abrir automáticamente al conectar el celular
-      </label>
-      <div class="wifi">
-        <input id="ipInput" placeholder="Opcional: IP por Wi-Fi (ej. 192.168.1.45:5555)" />
-        <button class="secondary" id="wifiBtn">Conectar</button>
-      </div>
-    </div>
-    <script>
-      const engineLine = document.getElementById('engineLine');
-      const statusEl = document.getElementById('status');
-      const startBtn = document.getElementById('startBtn');
-      const stopBtn = document.getElementById('stopBtn');
-      const dlEngineBtn = document.getElementById('dlEngineBtn');
-      const autoCheck = document.getElementById('autoCheck');
+  const mainWindowCs = `using System.ComponentModel;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Threading;
 
-      window.netxxus.engineInfo().then((info) => {
-        if (info.installed) {
-          engineLine.textContent = info.version + ' · ' + (info.source === 'portable' ? 'integrado' : 'sistema');
-          dlEngineBtn.style.display = 'none';
-        } else {
-          engineLine.textContent = 'Motor Genymobile/scrcpy no encontrado';
-          dlEngineBtn.style.display = 'inline-block';
-        }
-      });
+namespace NetxxusScreen;
 
-      dlEngineBtn.onclick = () => window.netxxus.openReleases();
-      startBtn.onclick = () => window.netxxus.start();
-      stopBtn.onclick = () => window.netxxus.stop();
-      autoCheck.onchange = () => window.netxxus.setAuto(autoCheck.checked);
-      document.getElementById('wifiBtn').onclick = async () => {
-        const ep = document.getElementById('ipInput').value.trim();
-        if (!ep) return;
-        const res = await window.netxxus.connectWifi(ep);
-        statusEl.textContent = res.message || 'Intentando conectar por Wi-Fi...';
-      };
-      window.netxxus.onState((s) => {
-        if (s.error) {
-          statusEl.textContent = s.error;
-          return;
+public partial class MainWindow : Window
+{
+    private readonly EngineManager _engine = new();
+    private readonly DispatcherTimer _pollTimer = new();
+    private string? _lastLaunchedSerial;
+    private bool _isPolling;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        _engine.MirrorStateChanged += running => Dispatcher.Invoke(() => UpdateUiState(running));
+        _pollTimer.Interval = TimeSpan.FromSeconds(2);
+        _pollTimer.Tick += async (_, _) => await PollDevicesAsync();
+    }
+
+    private async void Window_Loaded(object sender, RoutedEventArgs e)
+    {
+        var (_, message) = await _engine.EnsureEngineReadyAsync();
+        EngineLabel.Text = _engine.IsEmbeddedEngine ? "scrcpy integrado" : "scrcpy sistema";
+        StatusText.Text = message + " Esperando celular...";
+        _pollTimer.Start();
+        await PollDevicesAsync();
+    }
+
+    private async Task PollDevicesAsync()
+    {
+        if (_isPolling) return;
+        _isPolling = true;
+        try
+        {
+            var devices = await _engine.ListConnectedDevicesAsync();
+            if (devices.Count == 0)
+            {
+                _lastLaunchedSerial = null;
+                if (!_engine.IsRunning)
+                {
+                    StatusText.Text = "Conecta tu celular por USB y se abrirá automáticamente.";
+                }
+                return;
+            }
+
+            var first = devices[0];
+            if (!_engine.IsRunning)
+            {
+                StatusText.Text = $"Celular listo: {first}";
+                if (AutoCheck.IsChecked == true && _lastLaunchedSerial != first)
+                {
+                    _lastLaunchedSerial = first;
+                    _engine.StartMirror(first, FullscreenCheck.IsChecked == true, NoControlCheck.IsChecked == true);
+                }
+            }
         }
-        if (s.running) {
-          statusEl.textContent = 'Proyectando en pantalla grande desde tu celular.';
-          startBtn.style.display = 'none';
-          stopBtn.style.display = 'inline-block';
-        } else if (s.devices && s.devices.length) {
-          statusEl.textContent = 'Celular listo: ' + s.devices[0].serial;
-          startBtn.style.display = 'inline-block';
-          stopBtn.style.display = 'none';
-        } else {
-          statusEl.textContent = 'Conecta tu celular por USB y se abrirá automáticamente.';
-          startBtn.style.display = 'inline-block';
-          stopBtn.style.display = 'none';
+        finally
+        {
+            _isPolling = false;
         }
-      });
-    </script>
-  </body>
-</html>
+    }
+
+    private void UpdateUiState(bool running)
+    {
+        ActionButton.Content = running ? "Cerrar pantalla grande" : "Abrir pantalla grande";
+        if (running)
+        {
+            StatusText.Text = "Proyectando en pantalla grande desde tu celular.";
+        }
+    }
+
+    private async void ActionButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_engine.IsRunning)
+        {
+            _engine.StopMirror();
+            return;
+        }
+
+        var devices = await _engine.ListConnectedDevicesAsync();
+        if (devices.Count == 0)
+        {
+            StatusText.Text = "No hay celular detectado. Conecta el cable USB o usa Wi-Fi.";
+            return;
+        }
+
+        _lastLaunchedSerial = devices[0];
+        var ok = _engine.StartMirror(devices[0], FullscreenCheck.IsChecked == true, NoControlCheck.IsChecked == true);
+        if (!ok)
+        {
+            StatusText.Text = "No se pudo iniciar scrcpy. Verifica que el celular esté autorizado.";
+        }
+    }
+
+    private async void WifiButton_Click(object sender, RoutedEventArgs e)
+    {
+        var ep = WifiInput.Text.Trim();
+        if (string.IsNullOrWhiteSpace(ep)) return;
+        StatusText.Text = $"Conectando a {ep}...";
+        var result = await _engine.ConnectWifiAsync(ep);
+        StatusText.Text = result;
+        await PollDevicesAsync();
+    }
+
+    private void Header_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ButtonState == MouseButtonState.Pressed) DragMove();
+    }
+
+    private void Minimize_Click(object sender, MouseButtonEventArgs e) => WindowState = WindowState.Minimized;
+    private void Close_Click(object sender, MouseButtonEventArgs e) => Close();
+
+    private void Window_Closing(object? sender, CancelEventArgs e)
+    {
+        _pollTimer.Stop();
+        _engine.StopMirror();
+    }
+}
 `;
 
-  const readme = `# ${safeName}
+  const buildPortablePs1 = `# Compila UN SOLO .EXE portable de ${safeName} con Genymobile/scrcpy incrustado adentro.
+# No requiere instalador para el usuario final.
+
+$ErrorActionPreference = "Stop"
+
+Write-Host "1/3 Descargando motor oficial Genymobile/scrcpy (win64)..." -ForegroundColor Cyan
+$release = Invoke-RestMethod -Uri "https://api.github.com/repos/Genymobile/scrcpy/releases/latest" -Headers @{ "User-Agent" = "${assemblyName}" }
+$asset = $release.assets | Where-Object { $_.name -match "win64.*\\.zip$" } | Select-Object -First 1
+
+if (-not $asset) {
+  throw "No se encontro win64.zip en la ultima release de Genymobile/scrcpy."
+}
+
+$engineZip = Join-Path $PSScriptRoot "engine.zip"
+Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $engineZip
+Write-Host "    Motor $($release.tag_name) incrustado en engine.zip" -ForegroundColor Gray
+
+Write-Host "2/3 Compilando ejecutable nativo C# (.NET 8 self-contained single-file)..." -ForegroundColor Cyan
+$distDir = Join-Path $PSScriptRoot "dist"
+if (Test-Path $distDir) { Remove-Item $distDir -Recurse -Force }
+
+dotnet publish (Join-Path $PSScriptRoot "NetxxusScreen.csproj") \`
+  -c Release \`
+  -r win-x64 \`
+  --self-contained true \`
+  -p:PublishSingleFile=true \`
+  -p:IncludeNativeLibrariesForSelfExtract=true \`
+  -p:EnableCompressionInSingleFile=true \`
+  -o $distDir
+
+Write-Host "3/3 Listo!" -ForegroundColor Green
+Write-Host "    Ejecutable unico portable: $distDir\\${assemblyName}.exe" -ForegroundColor White
+`;
+
+  const githubWorkflowYml = `name: Compilar ${assemblyName}.exe portable
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Descargar codigo del repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Descargar motor oficial Genymobile/scrcpy (win64)
+        shell: pwsh
+        run: |
+          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/Genymobile/scrcpy/releases/latest" -Headers @{ "User-Agent" = "${assemblyName}" }
+          $asset = $release.assets | Where-Object { $_.name -match "win64.*\\.zip$" } | Select-Object -First 1
+          if (-not $asset) { throw "No se encontro win64.zip en Genymobile/scrcpy" }
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "engine.zip"
+          Write-Host "Incrustando $($asset.name) dentro del .exe"
+
+      - name: Publicar un solo .exe portable (todo adentro)
+        shell: pwsh
+        run: |
+          dotnet publish NetxxusScreen.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o dist
+
+      - name: Subir ${assemblyName}.exe como descarga
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${assemblyName}-win-x64-portable
+          path: dist/${assemblyName}.exe
+
+      - name: Publicar en GitHub Releases si es un tag v*
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/${assemblyName}.exe
+`;
+
+  const readme = `# ${safeName} (Nativo C# · 1 solo .exe portable)
 
 ${safeTagline}
 
-Motor oficial: ${SCRCPY_REPO_URL}
+- **Repositorio oficial**: ${repoUrl}
+- **Motor multimedia**: ${SCRCPY_REPO_URL} (incrustado dentro del propio \`.exe\`)
+- **Sin instalación**: el usuario final solo abre \`${assemblyName}.exe\`, conecta su celular y disfruta en pantalla grande.
 
-## Empaquetar con el motor scrcpy integrado (Windows)
-Ejecuta una sola vez para descargar la última versión oficial de \`Genymobile/scrcpy\` dentro de \`engine/\`:
+## Opción 1: Compilar automáticamente en la nube (GitHub Actions) — Recomendado
+No necesitas instalar Visual Studio ni .NET en tu PC:
+1. Sube estos archivos a tu repositorio \`${repoUrl}\`.
+2. Ve a la pestaña **Actions** en GitHub y ejecuta **Compilar ${assemblyName}.exe portable**.
+3. Descarga \`${assemblyName}.exe\` listo para usar con **scrcpy y adb ya incluidos adentro**.
 
-\`\`\`bash
-npm install
-npm run setup:engine:win
-npm run build:win
+## Opción 2: Compilar en tu propia PC con Windows
+Requiere únicamente [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0):
+
+\`\`\`powershell
+powershell -ExecutionPolicy Bypass -File build-portable.ps1
 \`\`\`
 
-El instalador final en \`dist/\` ya llevará **scrcpy y adb incluidos**, así que tus usuarios no tendrán que instalar nada adicional.
+El ejecutable final aparecerá en \`dist\\${assemblyName}.exe\`.
 
-## Probar rápido en desarrollo
-\`\`\`bash
-npm start
-\`\`\`
-
-## Uso rápido en macOS / Linux
-1. \`brew install scrcpy android-platform-tools\` (macOS) o \`sudo apt install scrcpy adb\` (Linux).
-2. Ejecuta \`./lanzar-${slug}.sh\`.
+## Licencia
+Código de ${safeName} bajo licencia **Apache-2.0**, compatible con **Genymobile/scrcpy**.
 `;
 
   return [
-    { path: 'index.html', label: 'Interfaz', content: indexHtml },
-    { path: 'main.js', label: 'Motor y auto', content: mainJs },
-    { path: 'setup-engine.ps1', label: 'setup-engine.ps1', content: buildSetupEngineWindowsPs1(brand) },
-    { path: 'package.json', label: 'package.json', content: packageJson },
-    { path: 'preload.js', label: 'preload.js', content: preloadJs },
-    { path: 'README-COMPILAR.md', label: 'Guía', content: readme },
+    { path: 'MainWindow.xaml.cs', label: 'MainWindow.cs', content: mainWindowCs },
+    { path: 'MainWindow.xaml', label: 'Interfaz XAML', content: mainWindowXaml },
+    { path: 'EngineManager.cs', label: 'EngineManager.cs', content: engineManagerCs },
+    { path: 'NetxxusScreen.csproj', label: '.csproj', content: csproj },
+    { path: 'build-portable.ps1', label: 'build-portable.ps1', content: buildPortablePs1 },
+    { path: '.github/workflows/build-exe.yml', label: 'GitHub Actions', content: githubWorkflowYml },
+    { path: 'App.xaml', label: 'App.xaml', content: appXaml },
+    { path: 'App.xaml.cs', label: 'App.xaml.cs', content: appXamlCs },
+    { path: 'README.md', label: 'README.md', content: readme },
   ];
 }
 
@@ -652,18 +930,16 @@ export function downloadTextFile(filename: string, content: string, mime = 'text
   URL.revokeObjectURL(url);
 }
 
-export async function downloadElectronProjectZip(config: ScrcpyConfig, brand: BrandConfig) {
+export async function downloadNativeProjectZip(config: ScrcpyConfig, brand: BrandConfig) {
   const zip = new JSZip();
   const slug = slugifyAppName(brand.appName);
   const folder = zip.folder(slug) || zip;
 
-  const files = generateElectronProjectFiles(config, brand);
+  const files = generateNativeProjectFiles(config, brand);
   files.forEach((f) => folder.file(f.path, f.content));
 
   folder.file(`lanzar-${slug}.bat`, buildWindowsBat(config, brand));
   folder.file(`lanzar-${slug}.sh`, buildUnixShellScript(config, brand));
-  folder.file(`lanzar-${slug}.ps1`, buildPowerShellScript(config, brand));
-  folder.file('engine/LEEME.txt', `Coloca aquí los binarios oficiales de ${SCRCPY_RELEASES_URL} o ejecuta: npm run setup:engine:win\n`);
 
   if (brand.logoDataUrl && brand.logoDataUrl.startsWith('data:image/')) {
     const base64 = brand.logoDataUrl.split(',')[1];
@@ -677,7 +953,7 @@ export async function downloadElectronProjectZip(config: ScrcpyConfig, brand: Br
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = `${slug}-pc.zip`;
+  anchor.download = `${slug}-nativo-exe.zip`;
   document.body.appendChild(anchor);
   anchor.click();
   document.body.removeChild(anchor);

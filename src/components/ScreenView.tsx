@@ -16,7 +16,7 @@ import {
   buildScrcpyCommand,
   buildUnixShellScript,
   buildWindowsBat,
-  downloadElectronProjectZip,
+  downloadNativeProjectZip,
   downloadTextFile,
   slugifyAppName,
 } from '../utils/commandBuilder';
@@ -72,7 +72,7 @@ export function ScreenView({ brand, config, onUpdateConfig }: ScreenViewProps) {
   const handleDownloadZip = async () => {
     setPackaging(true);
     try {
-      await downloadElectronProjectZip(config, brand);
+      await downloadNativeProjectZip(config, brand);
     } finally {
       setPackaging(false);
     }
@@ -370,7 +370,7 @@ export function ScreenView({ brand, config, onUpdateConfig }: ScreenViewProps) {
           >
             {packaging
               ? 'Preparando archivo...'
-              : 'Descargar programa de escritorio completo (.zip)'}
+              : 'Descargar código nativo .exe todo-en-uno (.zip)'}
           </button>
         </div>
 

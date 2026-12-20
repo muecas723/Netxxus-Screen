@@ -53,7 +53,7 @@ export const DEFAULT_BRAND: BrandConfig = {
   appName: 'Netxxus Screen',
   tagline: 'Tu pantalla grande en un clic',
   author: 'Netxxus',
-  website: '',
+  website: 'https://github.com/muecas723/Netxxus-Screen',
   accentColor: '#0071E3',
   logoDataUrl: null,
   windowTitle: 'Netxxus Screen',

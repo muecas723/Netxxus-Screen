@@ -5,9 +5,9 @@ import { BrandConfig, ScrcpyConfig } from '../types';
 import {
   buildUnixShellScript,
   buildWindowsBat,
-  downloadElectronProjectZip,
+  downloadNativeProjectZip,
   downloadTextFile,
-  generateElectronProjectFiles,
+  generateNativeProjectFiles,
   slugifyAppName,
 } from '../utils/commandBuilder';
 import { BrandMark } from './BrandMark';
@@ -26,12 +26,12 @@ export function CustomizeView({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [packaging, setPackaging] = useState(false);
   const [showCode, setShowCode] = useState(false);
-  const [selectedFile, setSelectedFile] = useState('index.html');
+  const [selectedFile, setSelectedFile] = useState('MainWindow.xaml.cs');
   const [copied, setCopied] = useState(false);
 
   const slug = slugifyAppName(brand.appName);
   const projectFiles = useMemo(
-    () => generateElectronProjectFiles(config, brand),
+    () => generateNativeProjectFiles(config, brand),
     [config, brand]
   );
   const activeFile =
@@ -52,7 +52,7 @@ export function CustomizeView({
   const handleDownloadZip = async () => {
     setPackaging(true);
     try {
-      await downloadElectronProjectZip(config, brand);
+      await downloadNativeProjectZip(config, brand);
     } finally {
       setPackaging(false);
     }
@@ -208,10 +208,10 @@ export function CustomizeView({
         <section className="lg:col-span-5 rounded-2xl bg-white dark:bg-[#161618] border border-black/[0.08] dark:border-white/[0.1] p-6 space-y-5">
           <div>
             <h2 className="font-display text-[17px] font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
-              Descargar para tu PC
+              Ejecutable nativo (.exe único)
             </h2>
             <p className="text-[13px] text-[#6E6E73] dark:text-[#98989F] mt-1 leading-relaxed">
-              Incluye inicio automático al enchufar el celular, pantalla completa y sonido directo.
+              Código nativo en C# (.NET 8 WPF) con <strong className="font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">scrcpy incrustado adentro</strong>. No requiere instalador ni programas extra.
             </p>
           </div>
 
@@ -224,7 +224,7 @@ export function CustomizeView({
               style={{ backgroundColor: brand.accentColor }}
             >
               <FolderArchive className="w-4 h-4" />
-              {packaging ? 'Empaquetando...' : 'Descargar app completa (.zip)'}
+              {packaging ? 'Empaquetando...' : 'Descargar proyecto nativo (.zip)'}
             </button>
 
             <button
@@ -249,14 +249,14 @@ export function CustomizeView({
               className="w-full h-10 px-4 rounded-xl border border-black/[0.1] dark:border-white/[0.12] hover:bg-black/[0.03] dark:hover:bg-white/[0.05] text-[13px] font-medium text-[#1D1D1F] dark:text-[#F5F5F7] inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              Lanzador rápido macOS / Linux (.sh)
+              Lanzador macOS / Linux (.sh)
             </button>
           </div>
 
           <div className="pt-3 border-t border-black/[0.06] dark:border-white/[0.07] space-y-2 text-[12px]">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[#6E6E73] dark:text-[#98989F]">
-                Motor oficial:{' '}
+                Motor:{' '}
                 <a
                   href="https://github.com/Genymobile/scrcpy"
                   target="_blank"
@@ -272,11 +272,11 @@ export function CustomizeView({
                 className="font-medium hover:underline cursor-pointer whitespace-nowrap"
                 style={{ color: brand.accentColor }}
               >
-                {showCode ? 'Ocultar archivos' : 'Ver archivos'}
+                {showCode ? 'Ocultar código' : 'Ver código nativo'}
               </button>
             </div>
             <p className="text-[#6E6E73] dark:text-[#98989F] leading-relaxed">
-              El ZIP incluye <code className="font-mono">setup-engine.ps1</code> para empaquetar la última versión oficial de scrcpy dentro de tu instalador.
+              Incluye <code className="font-mono">.github/workflows/build-exe.yml</code>: al subir el proyecto a tu repo, GitHub compila automáticamente el <code className="font-mono">.exe</code> portable con scrcpy adentro.
             </p>
           </div>
         </section>

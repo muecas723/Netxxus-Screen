@@ -188,6 +188,19 @@ export default function App() {
         {brand.appName || 'Netxxus Screen'}
         <span className="mx-2" aria-hidden="true">·</span>
         {brand.tagline || 'Tu pantalla grande en un clic'}
+        {brand.website && (
+          <>
+            <span className="mx-2" aria-hidden="true">·</span>
+            <a
+              href={brand.website}
+              target="_blank"
+              rel="noreferrer"
+              className="underline hover:text-[#1D1D1F] dark:hover:text-[#F5F5F7]"
+            >
+              GitHub
+            </a>
+          </>
+        )}
       </footer>
     </div>
   );
