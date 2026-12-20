@@ -1,0 +1,6 @@
+{
+  "name": "MirrorFlow Studio",
+  "description": "Estudio profesional para crear y personalizar tu propio programa de espejo Android basado en scrcpy con interfaz moderna para PC.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
