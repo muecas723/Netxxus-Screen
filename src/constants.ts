@@ -69,7 +69,7 @@ export const DEFAULT_SCRCPY_CONFIG: ScrcpyConfig = {
   maxSize: 0, // Calidad nativa para pantalla grande
   maxFps: 60,
   videoBitrate: 16,
-  videoCodec: 'h265',
+  videoCodec: 'h264',
   videoBuffer: 50,
   noAudio: false,
   audioSource: 'output',
@@ -102,7 +102,7 @@ export const PRESETS: PresetItem[] = [
       maxSize: 0,
       maxFps: 60,
       videoBitrate: 16,
-      videoCodec: 'h265',
+      videoCodec: 'h264',
       videoBuffer: 50,
       noAudio: false,
       audioBitrate: 192,

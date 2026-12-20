@@ -306,19 +306,21 @@ using System.Reflection;
 
 namespace NetxxusScreen;
 
+public sealed record DeviceInfo(string Serial, string State);
+
 public sealed class EngineManager
 {
     private const string EmbeddedResourceName = "NetxxusScreen.engine.zip";
     private readonly string _engineRoot;
     private Process? _scrcpyProcess;
+    private string _lastError = string.Empty;
 
     public string ScrcpyExePath { get; private set; } = string.Empty;
     public string AdbExePath { get; private set; } = string.Empty;
     public bool IsEmbeddedEngine { get; private set; }
-
     public bool IsRunning => _scrcpyProcess is { HasExited: false };
 
-    public event Action<bool>? MirrorStateChanged;
+    public event Action<bool, string>? MirrorStateChanged;
 
     public EngineManager()
     {
@@ -330,52 +332,86 @@ public sealed class EngineManager
     {
         return await Task.Run(() =>
         {
-            var assembly = Assembly.GetExecutingAssembly();
-            using var resourceStream = assembly.GetManifestResourceStream(EmbeddedResourceName);
-
-            if (resourceStream != null)
+            try
             {
-                var stampFile = Path.Combine(_engineRoot, ".engine_version");
-                var currentLength = resourceStream.Length.ToString();
+                var assembly = Assembly.GetExecutingAssembly();
+                using var resourceStream = assembly.GetManifestResourceStream(EmbeddedResourceName);
 
-                var existingScrcpy = FindBinary(_engineRoot, "scrcpy.exe");
-                var existingStamp = File.Exists(stampFile) ? File.ReadAllText(stampFile).Trim() : string.Empty;
-
-                if (existingScrcpy == null || existingStamp != currentLength)
+                if (resourceStream != null)
                 {
-                    if (Directory.Exists(_engineRoot))
-                    {
-                        try { Directory.Delete(_engineRoot, true); } catch { }
-                    }
-                    Directory.CreateDirectory(_engineRoot);
+                    var stampFile = Path.Combine(_engineRoot, ".engine_version");
+                    var currentStamp = resourceStream.Length.ToString();
 
-                    using var archive = new ZipArchive(resourceStream, ZipArchiveMode.Read);
-                    archive.ExtractToDirectory(_engineRoot, overwriteFiles: true);
-                    File.WriteAllText(stampFile, currentLength);
+                    var existingScrcpy = FindBinary(_engineRoot, "scrcpy.exe");
+                    var existingStamp = File.Exists(stampFile) ? File.ReadAllText(stampFile).Trim() : string.Empty;
+
+                    if (existingScrcpy == null || existingStamp != currentStamp)
+                    {
+                        if (Directory.Exists(_engineRoot))
+                        {
+                            try { Directory.Delete(_engineRoot, true); } catch { }
+                        }
+                        Directory.CreateDirectory(_engineRoot);
+
+                        using var archive = new ZipArchive(resourceStream, ZipArchiveMode.Read);
+                        archive.ExtractToDirectory(_engineRoot, overwriteFiles: true);
+                        File.WriteAllText(stampFile, currentStamp);
+                    }
+
+                    ScrcpyExePath = FindBinary(_engineRoot, "scrcpy.exe") ?? "scrcpy.exe";
+                    AdbExePath = FindBinary(_engineRoot, "adb.exe") ?? "adb.exe";
+                    IsEmbeddedEngine = true;
+                    StartAdbServerQuietly();
+                    return (true, "Motor scrcpy integrado listo.");
                 }
 
-                ScrcpyExePath = FindBinary(_engineRoot, "scrcpy.exe") ?? "scrcpy.exe";
-                AdbExePath = FindBinary(_engineRoot, "adb.exe") ?? "adb.exe";
-                IsEmbeddedEngine = true;
-                return (true, "Motor scrcpy integrado listo.");
-            }
+                // Respaldo: carpeta engine/ junto al ejecutable o PATH del sistema
+                var appDir = AppContext.BaseDirectory;
+                var localScrcpy = FindBinary(Path.Combine(appDir, "engine"), "scrcpy.exe");
+                if (localScrcpy != null)
+                {
+                    ScrcpyExePath = localScrcpy;
+                    AdbExePath = FindBinary(Path.Combine(appDir, "engine"), "adb.exe") ?? "adb.exe";
+                    IsEmbeddedEngine = true;
+                    StartAdbServerQuietly();
+                    return (true, "Motor scrcpy portable listo.");
+                }
 
-            // Respaldo: carpeta engine/ junto al ejecutable o PATH del sistema
-            var appDir = AppContext.BaseDirectory;
-            var localScrcpy = FindBinary(Path.Combine(appDir, "engine"), "scrcpy.exe");
-            if (localScrcpy != null)
+                ScrcpyExePath = "scrcpy.exe";
+                AdbExePath = "adb.exe";
+                IsEmbeddedEngine = false;
+                StartAdbServerQuietly();
+                return (true, "Usando motor scrcpy del sistema.");
+            }
+            catch (Exception ex)
             {
-                ScrcpyExePath = localScrcpy;
-                AdbExePath = FindBinary(Path.Combine(appDir, "engine"), "adb.exe") ?? "adb.exe";
-                IsEmbeddedEngine = true;
-                return (true, "Motor scrcpy portable listo.");
+                return (false, $"Error al preparar el motor: {ex.Message}");
             }
-
-            ScrcpyExePath = "scrcpy.exe";
-            AdbExePath = "adb.exe";
-            IsEmbeddedEngine = false;
-            return (true, "Usando motor scrcpy del sistema.");
         });
+    }
+
+    private void StartAdbServerQuietly()
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = AdbExePath,
+                Arguments = "start-server",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = GetWorkingDirectory(AdbExePath)
+            };
+            using var proc = Process.Start(psi);
+            proc?.WaitForExit(4000);
+        }
+        catch { }
+    }
+
+    private static string GetWorkingDirectory(string exePath)
+    {
+        var dir = Path.GetDirectoryName(exePath);
+        return !string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir) ? dir : AppContext.BaseDirectory;
     }
 
     private static string? FindBinary(string rootDir, string fileName)
@@ -384,11 +420,12 @@ public sealed class EngineManager
         return Directory.EnumerateFiles(rootDir, fileName, SearchOption.AllDirectories).FirstOrDefault();
     }
 
-    public async Task<List<string>> ListConnectedDevicesAsync()
+    public async Task<List<DeviceInfo>> ListDevicesAsync()
     {
-        var devices = new List<string>();
+        var devices = new List<DeviceInfo>();
         try
         {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             var psi = new ProcessStartInfo
             {
                 FileName = AdbExePath,
@@ -396,27 +433,27 @@ public sealed class EngineManager
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 CreateNoWindow = true,
-                WorkingDirectory = Path.GetDirectoryName(AdbExePath) ?? AppContext.BaseDirectory
+                WorkingDirectory = GetWorkingDirectory(AdbExePath)
             };
 
             using var proc = Process.Start(psi);
             if (proc == null) return devices;
 
-            var output = await proc.StandardOutput.ReadToEndAsync();
-            await proc.WaitForExitAsync();
+            var output = await proc.StandardOutput.ReadToEndAsync(cts.Token);
+            await proc.WaitForExitAsync(cts.Token);
 
             foreach (var rawLine in output.Split(new[] { '\\r', '\\n' }, StringSplitOptions.RemoveEmptyEntries).Skip(1))
             {
                 var parts = rawLine.Trim().Split(new[] { ' ', '\\t' }, StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length >= 2 && parts[1].Equals("device", StringComparison.OrdinalIgnoreCase))
+                if (parts.Length >= 2)
                 {
-                    devices.Add(parts[0]);
+                    devices.Add(new DeviceInfo(parts[0], parts[1].ToLowerInvariant()));
                 }
             }
         }
         catch
         {
-            // Ignora errores temporales si adb aun se esta iniciando
+            // Ignora timeout o inicializacion temporal de adb
         }
         return devices;
     }
@@ -425,23 +462,29 @@ public sealed class EngineManager
     {
         try
         {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
             var psi = new ProcessStartInfo
             {
                 FileName = AdbExePath,
-                Arguments = $"connect {endpoint.Trim()}",
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 CreateNoWindow = true,
-                WorkingDirectory = Path.GetDirectoryName(AdbExePath) ?? AppContext.BaseDirectory
+                WorkingDirectory = GetWorkingDirectory(AdbExePath)
             };
+            psi.ArgumentList.Add("connect");
+            psi.ArgumentList.Add(endpoint.Trim());
 
             using var proc = Process.Start(psi);
             if (proc == null) return "No se pudo iniciar ADB.";
-            var stdout = await proc.StandardOutput.ReadToEndAsync();
-            var stderr = await proc.StandardError.ReadToEndAsync();
-            await proc.WaitForExitAsync();
+            var stdout = await proc.StandardOutput.ReadToEndAsync(cts.Token);
+            var stderr = await proc.StandardError.ReadToEndAsync(cts.Token);
+            await proc.WaitForExitAsync(cts.Token);
             return string.IsNullOrWhiteSpace(stdout) ? stderr.Trim() : stdout.Trim();
+        }
+        catch (OperationCanceledException)
+        {
+            return "Tiempo de espera agotado. Revisa la IP y que ambos estén en el mismo Wi-Fi.";
         }
         catch (Exception ex)
         {
@@ -452,13 +495,13 @@ public sealed class EngineManager
     public bool StartMirror(string? serial, bool fullscreen, bool noControl)
     {
         if (IsRunning) return true;
+        _lastError = string.Empty;
 
         var args = new List<string>
         {
 ${argsListCSharp}
         };
 
-        // Aplicar preferencias vivas de la interfaz nativa
         args.RemoveAll(a => a == "--fullscreen" || a == "--no-control" || a.StartsWith("--serial="));
         if (!string.IsNullOrWhiteSpace(serial)) args.Insert(0, $"--serial={serial}");
         if (fullscreen) args.Add("--fullscreen");
@@ -471,7 +514,8 @@ ${argsListCSharp}
                 FileName = ScrcpyExePath,
                 UseShellExecute = false,
                 CreateNoWindow = true,
-                WorkingDirectory = Path.GetDirectoryName(ScrcpyExePath) ?? AppContext.BaseDirectory
+                RedirectStandardError = true,
+                WorkingDirectory = GetWorkingDirectory(ScrcpyExePath)
             };
 
             foreach (var arg in args)
@@ -479,21 +523,35 @@ ${argsListCSharp}
                 psi.ArgumentList.Add(arg);
             }
 
-            _scrcpyProcess = Process.Start(psi);
-            if (_scrcpyProcess == null) return false;
+            var process = Process.Start(psi);
+            if (process == null) return false;
 
-            _scrcpyProcess.EnableRaisingEvents = true;
-            _scrcpyProcess.Exited += (_, _) =>
+            _scrcpyProcess = process;
+            process.ErrorDataReceived += (_, e) =>
             {
+                if (!string.IsNullOrWhiteSpace(e.Data))
+                {
+                    _lastError = e.Data.Trim();
+                }
+            };
+            process.BeginErrorReadLine();
+
+            process.EnableRaisingEvents = true;
+            process.Exited += (_, _) =>
+            {
+                var exitCode = 0;
+                try { exitCode = process.ExitCode; } catch { }
+                var errorMessage = exitCode != 0 ? _lastError : string.Empty;
                 _scrcpyProcess = null;
-                MirrorStateChanged?.Invoke(false);
+                MirrorStateChanged?.Invoke(false, errorMessage);
             };
 
-            MirrorStateChanged?.Invoke(true);
+            MirrorStateChanged?.Invoke(true, string.Empty);
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            MirrorStateChanged?.Invoke(false, ex.Message);
             return false;
         }
     }
@@ -511,7 +569,7 @@ ${argsListCSharp}
         finally
         {
             _scrcpyProcess = null;
-            MirrorStateChanged?.Invoke(false);
+            MirrorStateChanged?.Invoke(false, string.Empty);
         }
     }
 }
@@ -521,7 +579,7 @@ ${argsListCSharp}
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="${escapeXml(safeName)}"
-        Width="600" Height="460"
+        Width="600" Height="470"
         WindowStartupLocation="CenterScreen"
         WindowStyle="None"
         AllowsTransparency="True"
@@ -529,6 +587,66 @@ ${argsListCSharp}
         ResizeMode="NoResize"
         Loaded="Window_Loaded"
         Closing="Window_Closing">
+  <Window.Resources>
+    <Style x:Key="PrimaryButton" TargetType="Button">
+      <Setter Property="Foreground" Value="White" />
+      <Setter Property="Background" Value="{StaticResource BrandAccent}" />
+      <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
+      <Setter Property="FontSize" Value="13.5" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Padding" Value="24,11" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Bd"
+                    Background="{TemplateBinding Background}"
+                    CornerRadius="11"
+                    Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Bd" Property="Opacity" Value="0.9" />
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Bd" Property="Opacity" Value="0.8" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="SecondaryButton" TargetType="Button">
+      <Setter Property="Foreground" Value="#1D1D1F" />
+      <Setter Property="Background" Value="#ECECF0" />
+      <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
+      <Setter Property="FontSize" Value="12.5" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="Padding" Value="14,0" />
+      <Setter Property="Height" Value="34" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Bd"
+                    Background="{TemplateBinding Background}"
+                    CornerRadius="9"
+                    Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="#DFDFE5" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+
   <Border CornerRadius="22" Background="#F5F5F7" BorderBrush="#1A000000" BorderThickness="1" Margin="14">
     <Border.Effect>
       <DropShadowEffect BlurRadius="28" ShadowDepth="6" Opacity="0.18" Color="#000000" />
@@ -542,10 +660,10 @@ ${argsListCSharp}
 
       <!-- Barra superior limpia tipo macOS -->
       <Border Grid.Row="0" Background="Transparent" MouseLeftButtonDown="Header_MouseLeftButtonDown">
-        <Grid Margin="18,0,14,0">
+        <Grid Margin="18,0,16,0">
           <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Ellipse Width="11" Height="11" Fill="#FF5F57" Margin="0,0,7,0" Cursor="Hand" MouseLeftButtonUp="Close_Click" />
-            <Ellipse Width="11" Height="11" Fill="#FEBC2E" Margin="0,0,7,0" Cursor="Hand" MouseLeftButtonUp="Minimize_Click" />
+            <Ellipse Width="11" Height="11" Fill="#FF5F57" Margin="0,0,7,0" Cursor="Hand" ToolTip="Cerrar" MouseLeftButtonUp="Close_Click" />
+            <Ellipse Width="11" Height="11" Fill="#FEBC2E" Margin="0,0,7,0" Cursor="Hand" ToolTip="Minimizar" MouseLeftButtonUp="Minimize_Click" />
             <Ellipse Width="11" Height="11" Fill="#28C840" Opacity="0.45" />
           </StackPanel>
           <TextBlock x:Name="EngineLabel"
@@ -559,7 +677,7 @@ ${argsListCSharp}
       </Border>
 
       <!-- Contenido principal -->
-      <Border Grid.Row="1" Margin="22,4,22,22" CornerRadius="18" Background="#FFFFFF" BorderBrush="#14000000" BorderThickness="1" Padding="28,26">
+      <Border Grid.Row="1" Margin="22,4,22,22" CornerRadius="18" Background="#FFFFFF" BorderBrush="#14000000" BorderThickness="1" Padding="28,24">
         <StackPanel VerticalAlignment="Center">
           <Border Width="54" Height="54" CornerRadius="15" Background="{StaticResource BrandAccent}" HorizontalAlignment="Center" Margin="0,0,0,12">
             <TextBlock Text="${escapeXml(initial)}"
@@ -583,7 +701,7 @@ ${argsListCSharp}
                      FontSize="13"
                      Foreground="#6E6E73"
                      HorizontalAlignment="Center"
-                     Margin="0,4,0,18" />
+                     Margin="0,4,0,16" />
 
           <TextBlock x:Name="StatusText"
                      Text="Conecta tu celular por USB y se abrirá automáticamente."
@@ -596,22 +714,9 @@ ${argsListCSharp}
 
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,18">
             <Button x:Name="ActionButton"
+                    Style="{StaticResource PrimaryButton}"
                     Content="Abrir pantalla grande"
-                    Click="ActionButton_Click"
-                    Padding="22,10"
-                    FontFamily="Segoe UI Variable Text, Segoe UI"
-                    FontSize="13.5"
-                    FontWeight="SemiBold"
-                    Foreground="White"
-                    Background="{StaticResource BrandAccent}"
-                    BorderThickness="0"
-                    Cursor="Hand">
-              <Button.Resources>
-                <Style TargetType="Border">
-                  <Setter Property="CornerRadius" Value="11" />
-                </Style>
-              </Button.Resources>
-            </Button>
+                    Click="ActionButton_Click" />
           </StackPanel>
 
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,16">
@@ -649,19 +754,13 @@ ${argsListCSharp}
                        Background="#F5F5F7"
                        BorderBrush="#1A000000"
                        BorderThickness="1"
+                       ToolTip="IP:Puerto del celular en tu red Wi-Fi"
                        Text="192.168.1.45:5555" />
               <Button Grid.Column="1"
+                      Style="{StaticResource SecondaryButton}"
                       Content="Conectar Wi-Fi"
                       Click="WifiButton_Click"
-                      Margin="8,0,0,0"
-                      Padding="14,0"
-                      Height="34"
-                      FontSize="12.5"
-                      FontWeight="Medium"
-                      Background="#ECECF0"
-                      Foreground="#1D1D1F"
-                      BorderThickness="0"
-                      Cursor="Hand" />
+                      Margin="8,0,0,0" />
             </Grid>
           </Border>
         </StackPanel>
@@ -688,18 +787,22 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        _engine.MirrorStateChanged += running => Dispatcher.Invoke(() => UpdateUiState(running));
+        _engine.MirrorStateChanged += (running, error) =>
+            Dispatcher.Invoke(() => UpdateUiState(running, error));
         _pollTimer.Interval = TimeSpan.FromSeconds(2);
         _pollTimer.Tick += async (_, _) => await PollDevicesAsync();
     }
 
     private async void Window_Loaded(object sender, RoutedEventArgs e)
     {
-        var (_, message) = await _engine.EnsureEngineReadyAsync();
+        var (ok, message) = await _engine.EnsureEngineReadyAsync();
         EngineLabel.Text = _engine.IsEmbeddedEngine ? "scrcpy integrado" : "scrcpy sistema";
-        StatusText.Text = message + " Esperando celular...";
-        _pollTimer.Start();
-        await PollDevicesAsync();
+        StatusText.Text = ok ? message + " Esperando celular..." : message;
+        if (ok)
+        {
+            _pollTimer.Start();
+            await PollDevicesAsync();
+        }
     }
 
     private async Task PollDevicesAsync()
@@ -708,7 +811,7 @@ public partial class MainWindow : Window
         _isPolling = true;
         try
         {
-            var devices = await _engine.ListConnectedDevicesAsync();
+            var devices = await _engine.ListDevicesAsync();
             if (devices.Count == 0)
             {
                 _lastLaunchedSerial = null;
@@ -719,14 +822,28 @@ public partial class MainWindow : Window
                 return;
             }
 
-            var first = devices[0];
+            var unauthorized = devices.FirstOrDefault(d => d.State == "unauthorized");
+            var ready = devices.FirstOrDefault(d => d.State == "device");
+
+            if (ready == null && unauthorized != null)
+            {
+                StatusText.Text = "Mira la pantalla de tu celular y pulsa 'Permitir depuración USB'.";
+                return;
+            }
+
+            if (ready == null)
+            {
+                StatusText.Text = "Reconectando celular...";
+                return;
+            }
+
             if (!_engine.IsRunning)
             {
-                StatusText.Text = $"Celular listo: {first}";
-                if (AutoCheck.IsChecked == true && _lastLaunchedSerial != first)
+                StatusText.Text = $"Celular listo: {ready.Serial}";
+                if (AutoCheck.IsChecked == true && _lastLaunchedSerial != ready.Serial)
                 {
-                    _lastLaunchedSerial = first;
-                    _engine.StartMirror(first, FullscreenCheck.IsChecked == true, NoControlCheck.IsChecked == true);
+                    _lastLaunchedSerial = ready.Serial;
+                    _engine.StartMirror(ready.Serial, FullscreenCheck.IsChecked == true, NoControlCheck.IsChecked == true);
                 }
             }
         }
@@ -736,12 +853,16 @@ public partial class MainWindow : Window
         }
     }
 
-    private void UpdateUiState(bool running)
+    private void UpdateUiState(bool running, string error)
     {
         ActionButton.Content = running ? "Cerrar pantalla grande" : "Abrir pantalla grande";
         if (running)
         {
             StatusText.Text = "Proyectando en pantalla grande desde tu celular.";
+        }
+        else if (!string.IsNullOrWhiteSpace(error))
+        {
+            StatusText.Text = $"No se pudo proyectar: {error}";
         }
     }
 
@@ -753,15 +874,19 @@ public partial class MainWindow : Window
             return;
         }
 
-        var devices = await _engine.ListConnectedDevicesAsync();
-        if (devices.Count == 0)
+        var devices = await _engine.ListDevicesAsync();
+        var ready = devices.FirstOrDefault(d => d.State == "device");
+        if (ready == null)
         {
-            StatusText.Text = "No hay celular detectado. Conecta el cable USB o usa Wi-Fi.";
+            var unauthorized = devices.FirstOrDefault(d => d.State == "unauthorized");
+            StatusText.Text = unauthorized != null
+                ? "Pulsa 'Permitir depuración USB' en tu celular primero."
+                : "No hay celular detectado. Conecta el cable USB o usa Wi-Fi.";
             return;
         }
 
-        _lastLaunchedSerial = devices[0];
-        var ok = _engine.StartMirror(devices[0], FullscreenCheck.IsChecked == true, NoControlCheck.IsChecked == true);
+        _lastLaunchedSerial = ready.Serial;
+        var ok = _engine.StartMirror(ready.Serial, FullscreenCheck.IsChecked == true, NoControlCheck.IsChecked == true);
         if (!ok)
         {
             StatusText.Text = "No se pudo iniciar scrcpy. Verifica que el celular esté autorizado.";
@@ -819,6 +944,7 @@ dotnet publish (Join-Path $PSScriptRoot "NetxxusScreen.csproj") \`
   -c Release \`
   -r win-x64 \`
   --self-contained true \`
+  -p:AssemblyName=${assemblyName} \`
   -p:PublishSingleFile=true \`
   -p:IncludeNativeLibrariesForSelfExtract=true \`
   -p:EnableCompressionInSingleFile=true \`
@@ -832,7 +958,7 @@ Write-Host "    Ejecutable unico portable: $distDir\\${assemblyName}.exe" -Foreg
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
     tags: ['v*']
   workflow_dispatch:
 
@@ -863,7 +989,7 @@ jobs:
       - name: Publicar un solo .exe portable (todo adentro)
         shell: pwsh
         run: |
-          dotnet publish NetxxusScreen.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o dist
+          dotnet publish NetxxusScreen.csproj -c Release -r win-x64 --self-contained true -p:AssemblyName=${assemblyName} -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o dist
 
       - name: Subir ${assemblyName}.exe como descarga
         uses: actions/upload-artifact@v4
@@ -888,8 +1014,8 @@ ${safeTagline}
 
 ## Opción 1: Compilar automáticamente en la nube (GitHub Actions) — Recomendado
 No necesitas instalar Visual Studio ni .NET en tu PC:
-1. Sube estos archivos a tu repositorio \`${repoUrl}\`.
-2. Ve a la pestaña **Actions** en GitHub y ejecuta **Compilar ${assemblyName}.exe portable**.
+1. Sube estos archivos a tu repositorio \`${repoUrl}\` (incluyendo la carpeta \`.github/\`).
+2. Ve a la pestaña **Actions** en GitHub y espera a que termine **Compilar ${assemblyName}.exe portable**.
 3. Descarga \`${assemblyName}.exe\` listo para usar con **scrcpy y adb ya incluidos adentro**.
 
 ## Opción 2: Compilar en tu propia PC con Windows
